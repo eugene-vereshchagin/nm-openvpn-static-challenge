@@ -1,0 +1,304 @@
+Description: Support OpenVPN static-challenge (e.g. TOTP codes)
+ Import/export the static-challenge option and ask for the response through
+ the existing challenge-response secret hint, sending it as SCRV1 (or concat).
+Author: local build
+Forwarded: not-yet
+---
+diff --git a/properties/import-export.c b/properties/import-export.c
+index 0f83862..4c94249 100644
+--- a/properties/import-export.c
++++ b/properties/import-export.c
+@@ -1480,6 +1480,28 @@ do_import (const char *path, const char *contents, gsize contents_len, GError **
+ 			continue;
+ 		}
+ 
++		if (NM_IN_STRSET (params[0], NMV_OVPN_TAG_STATIC_CHALLENGE)) {
++			/* static-challenge text echo [format] */
++			if (!args_params_check_nargs_minmax (params, 2, 3, &line_error))
++				goto handle_line_error;
++			if (!args_params_check_arg_utf8 (params, 1, "text", &line_error))
++				goto handle_line_error;
++			if (!NM_IN_STRSET (params[2], "0", "1")) {
++				line_error = args_params_error_message_invalid_arg (params, 2);
++				goto handle_line_error;
++			}
++			if (params[3] && !NM_IN_STRSET (params[3], "scrv1", "concat")) {
++				line_error = args_params_error_message_invalid_arg (params, 3);
++				goto handle_line_error;
++			}
++			setting_vpn_add_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE, params[1]);
++			setting_vpn_add_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO,
++			                           nm_streq (params[2], "1") ? "yes" : "no");
++			if (params[3])
++				setting_vpn_add_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT, params[3]);
++			continue;
++		}
++
+ 		if (NM_IN_STRSET (params[0], NMV_OVPN_TAG_AUTH)) {
+ 			if (!args_params_check_nargs_n (params, 1, &line_error))
+ 				goto handle_line_error;
+@@ -2107,9 +2129,20 @@ do_export_create (NMConnection *connection, const char *path, GError **error)
+ 	}
+ 
+ 	if (NM_IN_STRSET (connection_type, NM_OPENVPN_CONTYPE_PASSWORD,
+-	                                   NM_OPENVPN_CONTYPE_PASSWORD_TLS))
++	                                   NM_OPENVPN_CONTYPE_PASSWORD_TLS)) {
+ 		args_write_line (f, NMV_OVPN_TAG_AUTH_USER_PASS);
+ 
++		value = nm_setting_vpn_get_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE);
++		if (nmovpn_arg_is_set (value)) {
++			args_write_line (f,
++			                 NMV_OVPN_TAG_STATIC_CHALLENGE,
++			                 value,
++			                 nm_streq0 (nm_setting_vpn_get_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO), "yes")
++			                     ? "1" : "0",
++			                 nm_setting_vpn_get_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT));
++		}
++	}
++
+ 	if (NM_IN_STRSET (connection_type, NM_OPENVPN_CONTYPE_STATIC_KEY)) {
+ 		value = nm_setting_vpn_get_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_KEY);
+ 		if (nmovpn_arg_is_set (value)) {
+diff --git a/properties/tests/conf/static-challenge-concat.ovpn b/properties/tests/conf/static-challenge-concat.ovpn
+new file mode 100644
+index 0000000..15314af
+--- /dev/null
++++ b/properties/tests/conf/static-challenge-concat.ovpn
+@@ -0,0 +1,7 @@
++client
++dev tun
++remote test.server.com 443
++ca cacert.pem
++
++auth-user-pass
++static-challenge "Enter OTP" 0 concat
+diff --git a/properties/tests/conf/static-challenge.ovpn b/properties/tests/conf/static-challenge.ovpn
+new file mode 100644
+index 0000000..a84bb00
+--- /dev/null
++++ b/properties/tests/conf/static-challenge.ovpn
+@@ -0,0 +1,9 @@
++client
++dev tun
++remote test.server.com 443
++ca cacert.pem
++cert cert.pem
++key key.pem
++
++auth-user-pass
++static-challenge "Google Verification code:" 1
+diff --git a/properties/tests/test-import-export.c b/properties/tests/test-import-export.c
+index bc78916..254ca0e 100644
+--- a/properties/tests/test-import-export.c
++++ b/properties/tests/test-import-export.c
+@@ -1186,6 +1186,38 @@ test_proto_tcp4_client_import (void)
+ 	_check_item (s_vpn, NM_OPENVPN_KEY_PROTO_TCP, "yes");
+ }
+ 
++static void
++test_static_challenge_import (void)
++{
++	_CREATE_PLUGIN (plugin);
++	gs_unref_object NMConnection *connection = NULL;
++	NMSettingVpn *s_vpn;
++
++	connection = get_basic_connection (plugin, SRCDIR, "static-challenge.ovpn");
++	s_vpn = nm_connection_get_setting_vpn (connection);
++
++	_check_item (s_vpn, NM_OPENVPN_KEY_CONNECTION_TYPE, NM_OPENVPN_CONTYPE_PASSWORD_TLS);
++	_check_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE, "Google Verification code:");
++	_check_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO, "yes");
++	_check_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT, NULL);
++}
++
++static void
++test_static_challenge_concat_import (void)
++{
++	_CREATE_PLUGIN (plugin);
++	gs_unref_object NMConnection *connection = NULL;
++	NMSettingVpn *s_vpn;
++
++	connection = get_basic_connection (plugin, SRCDIR, "static-challenge-concat.ovpn");
++	s_vpn = nm_connection_get_setting_vpn (connection);
++
++	_check_item (s_vpn, NM_OPENVPN_KEY_CONNECTION_TYPE, NM_OPENVPN_CONTYPE_PASSWORD);
++	_check_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE, "Enter OTP");
++	_check_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO, "no");
++	_check_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT, "concat");
++}
++
+ static void
+ test_proto_tcp6_client_import (void)
+ {
+@@ -1545,6 +1577,11 @@ int main (int argc, char **argv)
+ 	_add_test_func_simple (test_proto_tcp6_client_import);
+ 	_add_test_func ("proto-tcp6-client-export", test_export_compare, "proto-tcp6-client.ovpn", "proto-tcp6-client.ovpntest");
+ 
++	_add_test_func_simple (test_static_challenge_import);
++	_add_test_func ("static-challenge-export", test_export_compare, "static-challenge.ovpn", "static-challenge.ovpntest");
++	_add_test_func_simple (test_static_challenge_concat_import);
++	_add_test_func ("static-challenge-concat-export", test_export_compare, "static-challenge-concat.ovpn", "static-challenge-concat.ovpntest");
++
+ 	_add_test_func_simple (test_data_ciphers_fallback_import);
+ 	_add_test_func ("data-ciphers-fallback-export", test_export_compare, "data-ciphers-fallback.ovpn", "data-ciphers-fallback.ovpntest");
+ 
+diff --git a/shared/nm-service-defines.h b/shared/nm-service-defines.h
+index 777645b..b52ec5a 100644
+--- a/shared/nm-service-defines.h
++++ b/shared/nm-service-defines.h
+@@ -75,6 +75,9 @@
+ #define NM_OPENVPN_KEY_RENEG_SECONDS             "reneg-seconds"
+ #define NM_OPENVPN_KEY_STATIC_KEY                "static-key"
+ #define NM_OPENVPN_KEY_STATIC_KEY_DIRECTION      "static-key-direction"
++#define NM_OPENVPN_KEY_STATIC_CHALLENGE          "static-challenge"
++#define NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO     "static-challenge-echo"
++#define NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT   "static-challenge-format"
+ #define NM_OPENVPN_KEY_TA                        "ta"
+ #define NM_OPENVPN_KEY_TAP_DEV                   "tap-dev"
+ #define NM_OPENVPN_KEY_TA_DIR                    "ta-dir"
+diff --git a/shared/utils.h b/shared/utils.h
+index 48109e1..04532bd 100644
+--- a/shared/utils.h
++++ b/shared/utils.h
+@@ -78,6 +78,7 @@
+ #define NMV_OVPN_TAG_SERVER_POLL_TIMEOUT    "server-poll-timeout"
+ #define NMV_OVPN_TAG_SOCKS_PROXY            "socks-proxy"
+ #define NMV_OVPN_TAG_SOCKS_PROXY_RETRY      "socks-proxy-retry"
++#define NMV_OVPN_TAG_STATIC_CHALLENGE       "static-challenge"
+ #define NMV_OVPN_TAG_TLS_AUTH               "tls-auth"
+ #define NMV_OVPN_TAG_TLS_CIPHER             "tls-cipher"
+ #define NMV_OVPN_TAG_TLS_CLIENT             "tls-client"
+diff --git a/src/nm-openvpn-service.c b/src/nm-openvpn-service.c
+index ed2d8bf..2143c7a 100644
+--- a/src/nm-openvpn-service.c
++++ b/src/nm-openvpn-service.c
+@@ -105,6 +105,11 @@ typedef struct {
+ 	char *challenge_text;
+ 	char *challenge_response;
+ 	char *challenge_flags;
++	/* static-challenge from the connection: text shown to the user, whether
++	 * to echo the response and whether to send it as SCRV1 or concatenated. */
++	char *static_challenge_text;
++	gboolean static_challenge_echo;
++	gboolean static_challenge_concat;
+ 	GIOChannel *socket_channel;
+ 	guint socket_channel_eventid;
+ } NMOpenvpnPluginIOData;
+@@ -198,6 +203,9 @@ static const ValidProperty valid_properties[] = {
+ 	{ NM_OPENVPN_KEY_TLS_VERSION_MIN_OR_HIGHEST,G_TYPE_BOOLEAN, 0, 0, FALSE },
+ 	{ NM_OPENVPN_KEY_TLS_VERSION_MAX,           G_TYPE_STRING, 0, 0, FALSE },
+ 	{ NM_OPENVPN_KEY_CHALLENGE_RESPONSE_FLAGS,  G_TYPE_STRING, 0, 0, FALSE },
++	{ NM_OPENVPN_KEY_STATIC_CHALLENGE,          G_TYPE_STRING, 0, 0, FALSE },
++	{ NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO,     G_TYPE_BOOLEAN, 0, 0, FALSE },
++	{ NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT,   G_TYPE_STRING, 0, 0, FALSE },
+ 	{ NULL,                                     G_TYPE_NONE, FALSE }
+ };
+ 
+@@ -773,6 +781,7 @@ nm_openvpn_disconnect_management_socket (NMOpenvpnPlugin *plugin)
+ 	g_free (io_data->proxy_password);
+ 	g_free (io_data->challenge_state_id);
+ 	g_free (io_data->challenge_text);
++	g_free (io_data->static_challenge_text);
+ 
+ 	g_free (priv->io_data);
+ 	priv->io_data = NULL;
+@@ -850,6 +859,25 @@ parse_challenge (const char *failure_reason, char **challenge_state_id, char **c
+ 	return TRUE;
+ }
+ 
++/* Build the password to send for a static challenge, the way openvpn itself
++ * does it for "static-challenge text echo [format]":
++ *   scrv1 (default): SCRV1:<base64 password>:<base64 response>
++ *   concat:          <password><response>
++ */
++static char *
++static_challenge_build_response (const char *password, const char *response, gboolean concat)
++{
++	nm_auto_free_secret char *b64_pass = NULL;
++	nm_auto_free_secret char *b64_resp = NULL;
++
++	if (concat)
++		return g_strconcat (password, response, NULL);
++
++	b64_pass = g_base64_encode ((const guchar *) password, strlen (password));
++	b64_resp = g_base64_encode ((const guchar *) response, strlen (response));
++	return g_strdup_printf ("SCRV1:%s:%s", b64_pass, b64_resp);
++}
++
+ static void
+ write_user_pass (GIOChannel *channel,
+                  const char *authtype,
+@@ -912,6 +940,30 @@ handle_auth (NMOpenvpnPluginIOData *io_data,
+ 			nm_clear_g_free (&io_data->challenge_text);
+ 			/* Don't try to reuse OTP challenge responses or we'll loop if the challenge is wrong */
+ 			nm_clear_g_free (&io_data->challenge_response);
++		} else if (   username != NULL
++		           && io_data->password != NULL
++		           && io_data->static_challenge_text
++		           && io_data->challenge_response) {
++			nm_auto_free_secret char *response = NULL;
++
++			response = static_challenge_build_response (io_data->password,
++			                                             io_data->challenge_response,
++			                                             io_data->static_challenge_concat);
++			write_user_pass (io_data->socket_channel,
++			                 requested_auth,
++			                 username,
++			                 response);
++			/* A static challenge response is usually a one-time code: ask for a
++			 * fresh one whenever openvpn needs to authenticate again. */
++			nm_free_secret (g_steal_pointer (&io_data->challenge_response));
++		} else if (   username != NULL
++		           && io_data->password != NULL
++		           && io_data->static_challenge_text) {
++			hints = g_new0 (const char *, 2);
++			hints[i++] = io_data->static_challenge_echo
++			             ? NM_OPENVPN_HINT_CHALLENGE_RESPONSE_ECHO
++			             : NM_OPENVPN_HINT_CHALLENGE_RESPONSE_NOECHO;
++			*out_message = io_data->static_challenge_text;
+ 		} else if (username != NULL && io_data->password != NULL) {
+ 			write_user_pass (io_data->socket_channel,
+ 			                 requested_auth,
+@@ -1077,7 +1129,13 @@ handle_management_socket (NMOpenvpnPlugin *plugin,
+ 			} else
+ 				_LOGW ("Password verification failed");
+ 
+-			if (priv->interactive) {
++			if (priv->interactive && priv->io_data->static_challenge_text) {
++				/* With a static challenge the one-time code is the usual
++				 * culprit (mistyped or expired): keep the password and let
++				 * openvpn ask again, so that only a new code is requested.
++				 */
++				fail = FALSE;
++			} else if (priv->interactive) {
+ 				/* Clear existing password in interactive mode, openvpn
+ 				 * will request a new one after restarting.
+ 				 */
+@@ -1228,11 +1286,23 @@ update_io_data_from_vpn_setting (NMOpenvpnPluginIOData *io_data,
+ 	g_free (io_data->username);
+ 	io_data->username = g_strdup (nm_setting_vpn_get_data_item (s_vpn, NM_OPENVPN_KEY_USERNAME));
+ 
+-	if (io_data->password) {
+-		memset (io_data->password, 0, strlen (io_data->password));
+-		g_free (io_data->password);
++	g_free (io_data->static_challenge_text);
++	io_data->static_challenge_text = g_strdup (nm_setting_vpn_get_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE));
++	if (io_data->static_challenge_text && !io_data->static_challenge_text[0])
++		nm_clear_g_free (&io_data->static_challenge_text);
++	io_data->static_challenge_echo = nm_streq0 (nm_setting_vpn_get_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO), "yes");
++	io_data->static_challenge_concat = nm_streq0 (nm_setting_vpn_get_data_item (s_vpn, NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT), "concat");
++
++	/* With a static challenge, the secrets returned for the challenge request
++	 * may contain only the challenge response: keep the password we already have. */
++	if (   !io_data->static_challenge_text
++	    || nm_setting_vpn_get_secret (s_vpn, NM_OPENVPN_KEY_PASSWORD)) {
++		if (io_data->password) {
++			memset (io_data->password, 0, strlen (io_data->password));
++			g_free (io_data->password);
++		}
++		io_data->password = g_strdup (nm_setting_vpn_get_secret (s_vpn, NM_OPENVPN_KEY_PASSWORD));
+ 	}
+-	io_data->password = g_strdup (nm_setting_vpn_get_secret (s_vpn, NM_OPENVPN_KEY_PASSWORD));
+ 	if (io_data->challenge_response) {
+ 		nm_clear_g_free (&io_data->challenge_response);
+ 	}

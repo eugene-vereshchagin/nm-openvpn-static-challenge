@@ -1,0 +1,73 @@
+Description: OpenVPN: keep and export static-challenge
+ The advanced dialog rebuilt the VPN data from scratch and dropped
+ static-challenge and challenge-response-flags; export did not write
+ static-challenge.
+Author: local build
+Forwarded: not-yet
+---
+diff --git a/vpn/openvpn/nm-openvpn-service.h b/vpn/openvpn/nm-openvpn-service.h
+index 9339f6e56..849735034 100644
+--- a/vpn/openvpn/nm-openvpn-service.h
++++ b/vpn/openvpn/nm-openvpn-service.h
+@@ -43,6 +43,10 @@
+ #define NM_OPENVPN_KEY_REMOTE_IP "remote-ip"
+ #define NM_OPENVPN_KEY_STATIC_KEY "static-key"
+ #define NM_OPENVPN_KEY_STATIC_KEY_DIRECTION "static-key-direction"
++#define NM_OPENVPN_KEY_STATIC_CHALLENGE "static-challenge"
++#define NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO "static-challenge-echo"
++#define NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT "static-challenge-format"
++#define NM_OPENVPN_KEY_CHALLENGE_RESPONSE_FLAGS "challenge-response-flags"
+ #define NM_OPENVPN_KEY_TA "ta"
+ #define NM_OPENVPN_KEY_TA_DIR "ta-dir"
+ #define NM_OPENVPN_KEY_TUNNEL_MTU "tunnel-mtu"
+diff --git a/vpn/openvpn/openvpn.cpp b/vpn/openvpn/openvpn.cpp
+index 4419d8e81..0a6837e84 100644
+--- a/vpn/openvpn/openvpn.cpp
++++ b/vpn/openvpn/openvpn.cpp
+@@ -53,6 +53,7 @@ K_PLUGIN_CLASS_WITH_JSON(OpenVpnUiPlugin, "plasmanetworkmanagement_openvpnui.jso
+ #define HTTP_PROXY_RETRY_TAG "http-proxy-retry"
+ #define SOCKS_PROXY_TAG "socks-proxy"
+ #define SOCKS_PROXY_RETRY_TAG "socks-proxy-retry"
++#define STATIC_CHALLENGE_TAG "static-challenge"
+ #define REMOTE_TAG "remote"
+ #define RENEG_SEC_TAG "reneg-sec"
+ #define RPORT_TAG "rport"
+@@ -302,6 +303,14 @@ VpnUiPlugin::ExportResult OpenVpnUiPlugin::exportConnectionSettings(const Networ
+         || dataMap[NM_OPENVPN_KEY_CONNECTION_TYPE] == NM_OPENVPN_CONTYPE_PASSWORD_TLS) {
+         line = QString(AUTH_USER_PASS_TAG) + '\n';
+         expFile.write(line.toLatin1());
++        if (!dataMap[NM_OPENVPN_KEY_STATIC_CHALLENGE].isEmpty()) {
++            QString text = dataMap[NM_OPENVPN_KEY_STATIC_CHALLENGE];
++            text.replace(QLatin1Char('\\'), QLatin1String("\\\\")).replace(QLatin1Char('"'), QLatin1String("\\\""));
++            line = QString(STATIC_CHALLENGE_TAG) + " \"" + text + "\" "
++                + (dataMap[NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO] == QLatin1String("yes") ? '1' : '0')
++                + (dataMap[NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT].isEmpty() ? QString() : ' ' + dataMap[NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT]) + '\n';
++            expFile.write(line.toUtf8());
++        }
+         if (!dataMap[NM_OPENVPN_KEY_TLS_REMOTE].isEmpty()) {
+             line = QString(TLS_REMOTE_TAG) + " \"" + dataMap[NM_OPENVPN_KEY_TLS_REMOTE] + "\"\n";
+             expFile.write(line.toLatin1());
+diff --git a/vpn/openvpn/openvpnadvancedwidget.cpp b/vpn/openvpn/openvpnadvancedwidget.cpp
+index a1c2c553d..4d6a627fa 100644
+--- a/vpn/openvpn/openvpnadvancedwidget.cpp
++++ b/vpn/openvpn/openvpnadvancedwidget.cpp
+@@ -685,6 +685,19 @@ NetworkManager::VpnSetting::Ptr OpenVpnAdvancedWidget::setting() const
+         break;
+     }
+ 
++    // Keep the options this dialog does not edit, e.g. the ones imported from an .ovpn file,
++    // otherwise accepting the dialog would drop them from the connection.
++    const NMStringMap oldData = d->setting->data();
++    for (const char *key : {NM_OPENVPN_KEY_STATIC_CHALLENGE,
++                            NM_OPENVPN_KEY_STATIC_CHALLENGE_ECHO,
++                            NM_OPENVPN_KEY_STATIC_CHALLENGE_FORMAT,
++                            NM_OPENVPN_KEY_CHALLENGE_RESPONSE_FLAGS}) {
++        const QString k = QLatin1String(key);
++        if (oldData.contains(k) && !data.contains(k)) {
++            data.insert(k, oldData.value(k));
++        }
++    }
++
+     d->setting->setData(data);
+     d->setting->setSecrets(secretData);
+ 
