@@ -94,11 +94,15 @@ Debian 13, NetworkManager 1.52.1, KDE Plasma 6.3.4; реальный OpenVPN-с�
 sha256sum -c SHA256SUMS
 ```
 
+GitHub заменяет `~` в именах файлов на `.`, поэтому файл называется
+`network-manager-openvpn_1.12.3-1.deb13u1+sc1_amd64.deb`, а версия пакета внутри —
+`1.12.3-1~deb13u1+sc1`.
+
 GNOME и другие окружения:
 
 ```
-sudo apt install ./network-manager-openvpn_1.12.3-1~deb13u1+sc1_amd64.deb \
-                 ./network-manager-openvpn-gnome_1.12.3-1~deb13u1+sc1_amd64.deb
+sudo apt install ./network-manager-openvpn_1.12.3-1.deb13u1+sc1_amd64.deb \
+                 ./network-manager-openvpn-gnome_1.12.3-1.deb13u1+sc1_amd64.deb
 ```
 
 KDE Plasma: то же самое плюс
